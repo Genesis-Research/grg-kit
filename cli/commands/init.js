@@ -11,6 +11,71 @@ const { RESOURCES, REPO } = require('../config/resources');
 const execAsync = promisify(exec);
 
 /**
+ * Strip comments and trailing commas from JSON (for tsconfig.json parsing)
+ * Handles: block comments, line comments, and trailing commas
+ * Preserves // inside strings (like URLs)
+ */
+function stripJsonComments(jsonString) {
+  let result = '';
+  let i = 0;
+  let inString = false;
+  let stringChar = '';
+  
+  while (i < jsonString.length) {
+    const char = jsonString[i];
+    const nextChar = jsonString[i + 1];
+    
+    // Handle string boundaries
+    if ((char === '"' || char === "'") && (i === 0 || jsonString[i - 1] !== '\\')) {
+      if (!inString) {
+        inString = true;
+        stringChar = char;
+      } else if (char === stringChar) {
+        inString = false;
+      }
+      result += char;
+      i++;
+      continue;
+    }
+    
+    // Inside a string, copy everything
+    if (inString) {
+      result += char;
+      i++;
+      continue;
+    }
+    
+    // Block comment /* ... */
+    if (char === '/' && nextChar === '*') {
+      const endIndex = jsonString.indexOf('*/', i + 2);
+      if (endIndex !== -1) {
+        i = endIndex + 2;
+        continue;
+      }
+    }
+    
+    // Line comment // ...
+    if (char === '/' && nextChar === '/') {
+      const endIndex = jsonString.indexOf('\n', i);
+      if (endIndex !== -1) {
+        i = endIndex;
+        continue;
+      } else {
+        break; // Comment goes to end of file
+      }
+    }
+    
+    result += char;
+    i++;
+  }
+  
+  // Remove trailing commas before } or ]
+  result = result.replace(/,(\s*[}\]])/g, '$1');
+  
+  return result;
+}
+
+/**
  * Download a file from a URL
  */
 function downloadFile(url) {
@@ -82,7 +147,7 @@ async function init(options) {
   // Step 2: Install Tailwind CSS v4
   spinner.start('Installing Tailwind CSS v4...');
   try {
-    await execAsync('npm install tailwindcss @tailwindcss/postcss postcss --force');
+    await execAsync('npm install tailwindcss @tailwindcss/postcss postcss --legacy-peer-deps');
     spinner.succeed(chalk.green('✓ Tailwind CSS v4 installed'));
   } catch (error) {
     spinner.fail(chalk.red('Failed to install Tailwind CSS v4'));
@@ -107,7 +172,7 @@ async function init(options) {
   // Step 4: Install Spartan-NG CLI
   spinner.start('Installing Spartan-NG CLI...');
   try {
-    await execAsync('npm install -D @spartan-ng/cli');
+    await execAsync('npm install -D @spartan-ng/cli --legacy-peer-deps');
     spinner.succeed(chalk.green('✓ Spartan-NG CLI installed'));
   } catch (error) {
     spinner.fail(chalk.red('Failed to install Spartan-NG CLI'));
@@ -135,14 +200,9 @@ async function init(options) {
     let tsconfigContent = await fs.readFile(tsconfigPath, 'utf-8');
     
     // Strip comments from tsconfig (Angular generates tsconfig with comments)
-    // Be careful not to strip // inside strings (like URLs)
-    tsconfigContent = tsconfigContent
-      .replace(/\/\*[\s\S]*?\*\//g, '') // Remove block comments
-      .replace(/^\s*\/\/.*/gm, '');     // Remove line comments (only at start of line after whitespace)
-    
-    // Remove trailing commas (common in tsconfig files)
-    tsconfigContent = tsconfigContent
-      .replace(/,(\s*[}\]])/g, '$1');
+    // This handles: /* block comments */, // line comments, and trailing commas
+    // We need to be careful not to strip // inside strings
+    tsconfigContent = stripJsonComments(tsconfigContent);
     
     const tsconfig = JSON.parse(tsconfigContent);
     
